@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>EasyBlur - サクッとプライバシー保護</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+    <style>
+        /* タッチデバイスでのスワイプによる画面スクロールを防止（キャンバス操作用） */
+        .touch-action-none {
+            touch-action: none;
+        }
+        /* キャンバスの背景を市松模様にして透明度を分かりやすく（今回は不透明画像がメインですが念のため） */
+        .canvas-bg {
+            background-image: 
+                linear-gradient(45deg, #e5e7eb 25%, transparent 25%), 
+                linear-gradient(-45deg, #e5e7eb 25%, transparent 25%), 
+                linear-gradient(45deg, transparent 75%, #e5e7eb 75%), 
+                linear-gradient(-45deg, transparent 75%, #e5e7eb 75%);
+            background-size: 20px 20px;
+            background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+        }
+        
+        /* カスタムレンジスライダーのスタイル */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 20px;
+            width: 20px;
+            border-radius: 50%;
+            background: #4f46e5;
+            cursor: pointer;
+            margin-top: -8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: #e5e7eb;
+            border-radius: 2px;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800 font-sans min-h-screen flex flex-col">
+
+    <!-- ヘッダー -->
+    <header class="bg-white shadow-sm py-4 px-6 flex items-center justify-between sticky top-0 z-10">
+        <div class="flex items-center gap-2">
+            <i data-lucide="scan-face" class="text-indigo-600 w-6 h-6"></i>
+            <h1 class="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-indigo-600 to-violet-500">
+                EasyBlur
+            </h1>
+        </div>
+        <!-- 編集画面用のトップメニュー（初期は非表示） -->
+        <div id="editor-top-actions" class="hidden flex gap-3">
+            <button id="btn-cancel" class="text-sm px-3 py-1.5 text-gray-600 hover:bg-gray-100 rounded-md transition-colors">
+                別の画像にする
+            </button>
+            <button id="btn-download" class="text-sm px-4 py-1.5 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 shadow-sm transition-colors flex items-center gap-1.5 font-medium">
+                <i data-lucide="download" class="w-4 h-4"></i> 保存
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-grow flex flex-col w-full max-w-5xl mx-auto p-4 md:p-6 h-full relative">
+        
+        <!-- アップロード画面 -->
+        <div id="upload-screen" class="flex-grow flex flex-col items-center justify-center">
+            <div class="text-center mb-8">
+                <h2 class="text-2xl font-bold text-gray-800 mb-2">あっという間に、顔をぼかす。</h2>
+                <p class="text-gray-500 text-sm md:text-base">SNSへのアップロード前に、なぞるだけでプライバシーを保護できます。</p>
+            </div>
+
+            <div id="drop-zone" class="w-full max-w-xl bg-white border-2 border-dashed border-indigo-300 rounded-2xl p-10 flex flex-col items-center justify-center gap-4 cursor-pointer hover:bg-indigo-50 hover:border-indigo-500 transition-all shadow-sm">
+                <div class="bg-indigo-100 p-4 rounded-full text-indigo-600 mb-2">
+                    <i data-lucide="image-plus" class="w-8 h-8"></i>
+                </div>
+                <div class="text-center">
+                    <p class="text-lg font-medium text-gray-700">画像をタップして選択</p>
+                    <p class="text-sm text-gray-400 mt-1">または、ここに画像をドロップ</p>
+                </div>
+                <input type="file" id="file-input" class="hidden" accept="image/*">
+            </div>
+            
+            <div class="mt-8 flex gap-4 opacity-70">
+                <div class="flex items-center gap-1 text-xs text-gray-500">
+                    <i data-lucide="shield-check" class="w-4 h-4 text-green-500"></i>
+                    画像はブラウザ上でのみ処理され、サーバーには送信されません。
+                </div>
+            </div>
+        </div>
+
+        <!-- エディター画面（初期は非表示） -->
+        <div id="editor-screen" class="hidden flex-grow flex flex-col md:flex-row gap-4 md:gap-6 relative">
+            
+            <!-- 操作パネル（モバイルでは下部固定、PCでは左側サイドバー） -->
+            <div class="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-4 pb-6 md:pb-4 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] z-10 rounded-t-2xl md:relative md:bottom-auto md:left-auto md:w-64 md:flex-shrink-0 md:border md:border-gray-200 md:shadow-sm md:rounded-xl flex flex-col gap-6">
+                
+                <div class="flex justify-between items-center md:hidden mb-2">
+                    <span class="font-bold text-gray-700">ツール</span>
+                </div>
+
+                <!-- ツール切り替えタブ -->
+                <div class="flex gap-1 bg-gray-100 p-1 rounded-lg">
+                    <button id="tool-blur" class="flex-1 py-1.5 text-sm font-medium rounded-md bg-white shadow-sm text-indigo-600 transition-all">ぼかし</button>
+                    <button id="tool-mosaic" class="flex-1 py-1.5 text-sm font-medium rounded-md text-gray-500 hover:text-gray-700 transition-all">モザイク</button>
+                    <button id="tool-stamp" class="flex-1 py-1.5 text-sm font-medium rounded-md text-gray-500 hover:text-gray-700 transition-all">スタンプ</button>
+                </div>
+
+                <!-- ブラシサイズ / スタンプサイズ -->
+                <div class="flex flex-col gap-2" id="brush-control">
+                    <div class="flex justify-between items-center text-sm">
+                        <label class="text-gray-600 flex items-center gap-1.5"><i data-lucide="circle" class="w-4 h-4"></i><span class="label-text">ペンの太さ</span></label>
+                    </div>
+                    <input type="range" id="brush-size" min="1" max="100" value="30">
+                </div>
+
+                <!-- スタンプ選択 (スタンプツール時のみ表示) -->
+                <div id="stamp-selector" class="hidden flex justify-between px-2">
+                    <button class="text-2xl hover:scale-110 transition-transform stamp-btn opacity-100 scale-110" data-stamp="😊">😊</button>
+                    <button class="text-2xl hover:scale-110 transition-transform stamp-btn opacity-40" data-stamp="😎">😎</button>
+                    <button class="text-2xl hover:scale-110 transition-transform stamp-btn opacity-40" data-stamp="🐱">🐱</button>
+                    <button class="text-2xl hover:scale-110 transition-transform stamp-btn opacity-40" data-stamp="❤️">❤️</button>
+                    <button class="text-2xl hover:scale-110 transition-transform stamp-btn opacity-40" data-stamp="👻">👻</button>
+                </div>
+
+                <!-- ぼかし・モザイクの強さ -->
+                <div class="flex flex-col gap-2" id="effect-control">
+                    <div class="flex justify-between items-center text-sm">
+                        <label class="text-gray-600 flex items-center gap-1.5"><i id="effect-icon" data-lucide="droplet" class="w-4 h-4"></i><span id="effect-label">ぼかしの強さ</span></label>
+                    </div>
+                    <input type="range" id="blur-strength" min="5" max="50" value="15">
+                </div>
+
+                <div class="h-px bg-gray-100 my-2 md:my-4 hidden md:block"></div>
+
+                <!-- 自動顔認識ボタン -->
+                <button id="btn-auto-detect" class="w-full flex items-center justify-center gap-2 p-3 bg-violet-100 text-violet-700 rounded-lg hover:bg-violet-200 transition-colors font-medium border border-violet-200 relative overflow-hidden">
+                    <i data-lucide="sparkles" class="w-5 h-5"></i>
+                    <span id="auto-btn-text">顔を自動でぼかす</span>
+                    <div id="detect-loading" class="hidden absolute inset-0 bg-violet-100 flex items-center justify-center">
+                        <div class="animate-spin rounded-full h-5 w-5 border-b-2 border-violet-700"></div>
+                        <span class="ml-2 text-sm">AI認識中...</span>
+                    </div>
+                </button>
+
+                <!-- アクションボタン群 -->
+                <div class="grid grid-cols-2 gap-3">
+                    <button id="btn-undo" class="flex flex-col items-center justify-center gap-1 p-2 bg-gray-50 text-gray-600 rounded-lg hover:bg-gray-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-gray-200">
+                        <i data-lucide="undo-2" class="w-5 h-5"></i>
+                        <span class="text-xs">元に戻す</span>
+                    </button>
+                    <button id="btn-clear" class="flex flex-col items-center justify-center gap-1 p-2 bg-red-50 text-red-600 rounded-lg hover:bg-red-100 transition-colors border border-red-100">
+                        <i data-lucide="trash-2" class="w-5 h-5"></i>
+                        <span class="text-xs">全クリア</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- キャンバスコンテナ -->
+            <div class="flex-grow flex flex-col mb-48 md:mb-0 w-full min-w-0">
+                <div class="text-center mb-2">
+                    <p class="text-sm font-medium text-indigo-600">ぼかしたい場所を指やマウスでなぞってください</p>
+                </div>
+                <div class="flex-grow w-full relative rounded-xl overflow-hidden bg-gray-200 border border-gray-300 shadow-inner flex items-center justify-center canvas-bg min-h-[50vh]">
+                    <canvas id="main-canvas" class="block m-auto touch-action-none max-w-full max-h-[60vh] md:max-h-[75vh] object-contain shadow-md cursor-crosshair"></canvas>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- カスタムモーダル -->
+    <div id="custom-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-xl max-w-sm w-full p-6 text-center transform transition-all">
+            <h3 id="modal-title" class="text-lg font-bold text-gray-800 mb-2">確認</h3>
+            <p id="modal-message" class="text-sm text-gray-600 mb-6">メッセージ</p>
+            <div class="flex gap-3 justify-center">
+                <button id="modal-btn-cancel" class="px-4 py-2 text-sm text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-lg font-medium transition-colors hidden">キャンセル</button>
+                <button id="modal-btn-ok" class="px-4 py-2 text-sm bg-indigo-600 text-white hover:bg-indigo-700 rounded-lg font-medium transition-colors">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Lucideアイコンの初期化
+        lucide.createIcons();
+
+        // 状態管理
+        const AppState = {
+            isDrawing: false,
+            originalImage: null,
+            undoStack: [],
+            lastPos: { x: 0, y: 0 },
+            brushSizePercentage: 30, // 1-100
+            effectStrength: 15,
+            tool: 'blur', // 'blur', 'mosaic', 'stamp'
+            stampType: '😊'
+        };
+
+        // DOM要素
+        const UI = {
+            uploadScreen: document.getElementById('upload-screen'),
+            editorScreen: document.getElementById('editor-screen'),
+            dropZone: document.getElementById('drop-zone'),
+            fileInput: document.getElementById('file-input'),
+            editorTopActions: document.getElementById('editor-top-actions'),
+            
+            canvas: document.getElementById('main-canvas'),
+            btnCancel: document.getElementById('btn-cancel'),
+            btnDownload: document.getElementById('btn-download'),
+            btnUndo: document.getElementById('btn-undo'),
+            btnClear: document.getElementById('btn-clear'),
+            btnAutoDetect: document.getElementById('btn-auto-detect'),
+            detectLoading: document.getElementById('detect-loading'),
+            autoBtnText: document.getElementById('auto-btn-text'),
+            
+            brushSizeSlider: document.getElementById('brush-size'),
+            blurStrengthSlider: document.getElementById('blur-strength'),
+
+            // ツール切り替え関連
+            toolBlur: document.getElementById('tool-blur'),
+            toolMosaic: document.getElementById('tool-mosaic'),
+            toolStamp: document.getElementById('tool-stamp'),
+            stampSelector: document.getElementById('stamp-selector'),
+            effectControl: document.getElementById('effect-control'),
+            brushControlText: document.querySelector('#brush-control .label-text'),
+            effectLabel: document.getElementById('effect-label'),
+            effectIcon: document.getElementById('effect-icon'),
+            stampBtns: document.querySelectorAll('.stamp-btn'),
+
+            // モーダル
+            modal: document.getElementById('custom-modal'),
+            modalTitle: document.getElementById('modal-title'),
+            modalMessage: document.getElementById('modal-message'),
+            modalBtnCancel: document.getElementById('modal-btn-cancel'),
+            modalBtnOk: document.getElementById('modal-btn-ok'),
+        };
+
+        // カスタムモーダルの制御
+        const CustomModal = {
+            show(title, message, isConfirm = false) {
+                return new Promise((resolve) => {
+                    UI.modalTitle.textContent = title;
+                    UI.modalMessage.textContent = message;
+                    
+                    if (isConfirm) {
+                        UI.modalBtnCancel.classList.remove('hidden');
+                    } else {
+                        UI.modalBtnCancel.classList.add('hidden');
+                    }
+                    
+                    UI.modal.classList.remove('hidden');
+                    
+                    const cleanup = () => {
+                        UI.modal.classList.add('hidden');
+                        UI.modalBtnOk.onclick = null;
+                        UI.modalBtnCancel.onclick = null;
+                    };
+                    
+                    UI.modalBtnOk.onclick = () => {
+                        cleanup();
+                        resolve(true);
+                    };
+                    
+                    UI.modalBtnCancel.onclick = () => {
+                        cleanup();
+                        resolve(false);
+                    };
+                });
+            }
+        };
+
+        // キャンバスのコンテキスト設定
+        const ctx = UI.canvas.getContext('2d', { willReadFrequently: true });
+        
+        // オフスクリーンキャンバス（処理用）
+        const maskCanvas = document.createElement('canvas');
+        const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+        
+        const blurredCanvas = document.createElement('canvas');
+        const blurredCtx = blurredCanvas.getContext('2d', { willReadFrequently: true });
+        
+        const stampCanvas = document.createElement('canvas');
+        const stampCtx = stampCanvas.getContext('2d', { willReadFrequently: true });
+
+        const tempCanvas = document.createElement('canvas');
+        const tempCtx = tempCanvas.getContext('2d', { willReadFrequently: true });
+
+        // 初期設定
+        function init() {
+            setupEventListeners();
+            updateUndoButton();
+        }
+
+        // イベントリスナーの登録
+        function setupEventListeners() {
+            // ファイルアップロード関連
+            UI.dropZone.addEventListener('click', () => UI.fileInput.click());
+            UI.fileInput.addEventListener('change', handleFileSelect);
+            
+            UI.dropZone.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                UI.dropZone.classList.add('bg-indigo-50', 'border-indigo-500');
+            });
+            UI.dropZone.addEventListener('dragleave', () => {
+                UI.dropZone.classList.remove('bg-indigo-50', 'border-indigo-500');
+            });
+            UI.dropZone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                UI.dropZone.classList.remove('bg-indigo-50', 'border-indigo-500');
+                if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                    loadImage(e.dataTransfer.files[0]);
+                }
+            });
+
+            // UIボタン
+            UI.btnCancel.addEventListener('click', resetApp);
+            UI.btnDownload.addEventListener('click', downloadImage);
+            UI.btnUndo.addEventListener('click', undo);
+            UI.btnClear.addEventListener('click', clearMask);
+            UI.btnAutoDetect.addEventListener('click', autoDetectFaces);
+
+            // ツール切り替えイベント
+            UI.toolBlur.addEventListener('click', () => setTool('blur'));
+            UI.toolMosaic.addEventListener('click', () => setTool('mosaic'));
+            UI.toolStamp.addEventListener('click', () => setTool('stamp'));
+
+            // スタンプ選択イベント
+            UI.stampBtns.forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    AppState.stampType = e.target.dataset.stamp;
+                    // 見た目の更新
+                    UI.stampBtns.forEach(b => {
+                        b.classList.remove('opacity-100', 'scale-110');
+                        b.classList.add('opacity-40');
+                    });
+                    e.target.classList.remove('opacity-40');
+                    e.target.classList.add('opacity-100', 'scale-110');
+                });
+            });
+
+            // スライダー
+            UI.brushSizeSlider.addEventListener('input', (e) => {
+                AppState.brushSizePercentage = parseInt(e.target.value);
+            });
+            UI.blurStrengthSlider.addEventListener('change', (e) => {
+                AppState.effectStrength = parseInt(e.target.value);
+                updateEffectCanvas();
+                renderCanvas();
+            });
+
+            // キャンバスの描画イベント (マウス)
+            UI.canvas.addEventListener('mousedown', startDrawing);
+            UI.canvas.addEventListener('mousemove', draw);
+            window.addEventListener('mouseup', stopDrawing);
+
+            // キャンバスの描画イベント (タッチ)
+            UI.canvas.addEventListener('touchstart', (e) => {
+                e.preventDefault(); // スクロール防止
+                const touch = e.touches[0];
+                const mouseEvent = new MouseEvent('mousedown', {
+                    clientX: touch.clientX,
+                    clientY: touch.clientY
+                });
+                startDrawing(mouseEvent);
+            }, { passive: false });
+
+            UI.canvas.addEventListener('touchmove', (e) => {
+                e.preventDefault(); // スクロール防止
+                const touch = e.touches[0];
+                const mouseEvent = new MouseEvent('mousemove', {
+                    clientX: touch.clientX,
+                    clientY: touch.clientY
+                });
+                draw(mouseEvent);
+            }, { passive: false });
+
+            window.addEventListener('touchend', stopDrawing);
+        }
+
+        // ファイル選択の処理
+        function handleFileSelect(e) {
+            if (e.target.files && e.target.files[0]) {
+                loadImage(e.target.files[0]);
+            }
+        }
+
+        // 画像の読み込みとキャンバスの初期化
+        async function loadImage(file) {
+            if (!file.type.match('image.*')) {
+                await CustomModal.show('エラー', '画像ファイルを選択してください。');
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    // スマートフォンなどで巨大画像を扱うとクラッシュするため最大サイズを制限
+                    const MAX_SIZE = 2400;
+                    let width = img.width;
+                    let height = img.height;
+                    
+                    if (width > MAX_SIZE || height > MAX_SIZE) {
+                        const ratio = Math.min(MAX_SIZE / width, MAX_SIZE / height);
+                        width = Math.floor(width * ratio);
+                        height = Math.floor(height * ratio);
+                    }
+
+                    // キャンバスサイズの適用
+                    const canvases = [UI.canvas, maskCanvas, blurredCanvas, stampCanvas, tempCanvas];
+                    canvases.forEach(c => {
+                        c.width = width;
+                        c.height = height;
+                    });
+
+                    AppState.originalImage = img;
+                    
+                    // 初期描画の準備
+                    clearMask();
+                    updateEffectCanvas();
+                    renderCanvas();
+                    
+                    // 履歴をリセット
+                    AppState.undoStack = [];
+                    saveState(); // 初期状態を保存
+
+                    // UIの切り替え
+                    UI.uploadScreen.classList.add('hidden');
+                    UI.editorScreen.classList.remove('hidden');
+                    UI.editorTopActions.classList.remove('hidden');
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // ツール切り替えロジック
+        function setTool(tool) {
+            AppState.tool = tool;
+            
+            // タブの見た目変更
+            [
+                { id: 'blur', el: UI.toolBlur },
+                { id: 'mosaic', el: UI.toolMosaic },
+                { id: 'stamp', el: UI.toolStamp }
+            ].forEach(t => {
+                if (t.id === tool) {
+                    t.el.className = 'flex-1 py-1.5 text-sm font-medium rounded-md bg-white shadow-sm text-indigo-600 transition-all';
+                } else {
+                    t.el.className = 'flex-1 py-1.5 text-sm font-medium rounded-md text-gray-500 hover:text-gray-700 transition-all';
+                }
+            });
+
+            // UIの出し分け
+            if (tool === 'stamp') {
+                UI.brushControlText.textContent = 'スタンプの大きさ';
+                UI.effectControl.classList.add('hidden');
+                UI.stampSelector.classList.remove('hidden');
+                UI.autoBtnText.textContent = '顔に自動でスタンプ';
+            } else {
+                UI.brushControlText.textContent = 'ペンの太さ';
+                UI.effectControl.classList.remove('hidden');
+                UI.stampSelector.classList.add('hidden');
+                
+                if (tool === 'mosaic') {
+                    UI.effectLabel.textContent = 'モザイクの粗さ';
+                    UI.effectIcon.setAttribute('data-lucide', 'grid');
+                    UI.autoBtnText.textContent = '顔を自動でモザイク';
+                } else {
+                    UI.effectLabel.textContent = 'ぼかしの強さ';
+                    UI.effectIcon.setAttribute('data-lucide', 'droplet');
+                    UI.autoBtnText.textContent = '顔を自動でぼかす';
+                }
+                lucide.createIcons();
+            }
+
+            updateEffectCanvas();
+            renderCanvas();
+        }
+
+        // エフェクト（ぼかし・モザイク）画像の生成
+        function updateEffectCanvas() {
+            if (!AppState.originalImage) return;
+            
+            blurredCtx.clearRect(0, 0, blurredCanvas.width, blurredCanvas.height);
+            
+            if (AppState.tool === 'blur') {
+                // ぼかし処理
+                blurredCtx.filter = `blur(${AppState.effectStrength}px)`;
+                const scale = 1.05; 
+                const scaledWidth = blurredCanvas.width * scale;
+                const scaledHeight = blurredCanvas.height * scale;
+                const offsetX = (blurredCanvas.width - scaledWidth) / 2;
+                const offsetY = (blurredCanvas.height - scaledHeight) / 2;
+                blurredCtx.drawImage(AppState.originalImage, offsetX, offsetY, scaledWidth, scaledHeight);
+                blurredCtx.filter = 'none';
+            } else if (AppState.tool === 'mosaic') {
+                // モザイク処理（一度縮小して、そのままのピクセル感で拡大する）
+                const mosaicSize = Math.max(5, AppState.effectStrength * 2); 
+                const w = blurredCanvas.width;
+                const h = blurredCanvas.height;
+                
+                const tempW = Math.max(1, Math.floor(w / mosaicSize));
+                const tempH = Math.max(1, Math.floor(h / mosaicSize));
+                
+                // スムージングを切ってドット絵のように拡大させる
+                blurredCtx.imageSmoothingEnabled = false;
+                blurredCtx.drawImage(AppState.originalImage, 0, 0, tempW, tempH);
+                blurredCtx.drawImage(blurredCanvas, 0, 0, tempW, tempH, 0, 0, w, h);
+            }
+        }
+
+        // 座標計算（CSSでの縮小表示を考慮）
+        function getMousePos(e) {
+            const rect = UI.canvas.getBoundingClientRect();
+            // 表示サイズと実際のキャンバス解像度の比率を計算
+            const scaleX = UI.canvas.width / rect.width;
+            const scaleY = UI.canvas.height / rect.height;
+
+            return {
+                x: (e.clientX - rect.left) * scaleX,
+                y: (e.clientY - rect.top) * scaleY
+            };
+        }
+
+        // 描画開始
+        function startDrawing(e) {
+            if (!AppState.originalImage || e.button !== 0 && e.type !== 'touchstart') return; // 左クリックまたはタッチのみ
+            
+            AppState.isDrawing = true;
+            AppState.lastPos = getMousePos(e);
+            
+            // 描画開始時に現在の状態を保存（Undo用）
+            saveState();
+
+            if (AppState.tool === 'stamp') {
+                // スタンプの場合はクリック(タップ)した位置に1回だけ描画
+                const maxBrushPx = Math.min(UI.canvas.width, UI.canvas.height) * 0.4; // スタンプは最大40%
+                const brushPx = Math.max(20, (AppState.brushSizePercentage / 100) * maxBrushPx);
+                
+                stampCtx.font = `${brushPx}px sans-serif`;
+                stampCtx.textAlign = 'center';
+                stampCtx.textBaseline = 'middle';
+                stampCtx.fillText(AppState.stampType, AppState.lastPos.x, AppState.lastPos.y);
+                renderCanvas();
+            } else {
+                // ぼかし・モザイクは点を描く
+                draw(e);
+            }
+        }
+
+        // 描画中
+        function draw(e) {
+            // スタンプツール中はドラッグ描画を無効化する（1クリック1スタンプ）
+            if (!AppState.isDrawing || !AppState.originalImage || AppState.tool === 'stamp') return;
+
+            const currentPos = getMousePos(e);
+            
+            // ブラシサイズ（キャンバス幅に対する割合で計算）
+            const maxBrushPx = Math.min(UI.canvas.width, UI.canvas.height) * 0.2; // 最大20%
+            const brushPx = Math.max(10, (AppState.brushSizePercentage / 100) * maxBrushPx);
+
+            // マスクキャンバスに白で線を描画
+            maskCtx.beginPath();
+            maskCtx.lineCap = 'round';
+            maskCtx.lineJoin = 'round';
+            maskCtx.lineWidth = brushPx;
+            maskCtx.strokeStyle = 'white';
+            maskCtx.moveTo(AppState.lastPos.x, AppState.lastPos.y);
+            maskCtx.lineTo(currentPos.x, currentPos.y);
+            maskCtx.stroke();
+
+            AppState.lastPos = currentPos;
+            
+            // リアルタイム反映
+            renderCanvas();
+        }
+
+        // 描画終了
+        function stopDrawing() {
+            if (AppState.isDrawing) {
+                AppState.isDrawing = false;
+                updateUndoButton();
+            }
+        }
+
+        // マスクを利用してメインキャンバスを合成・描画
+        function renderCanvas() {
+            if (!AppState.originalImage) return;
+
+            // 1. メインキャンバスにオリジナル画像を描画
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.drawImage(AppState.originalImage, 0, 0, UI.canvas.width, UI.canvas.height);
+
+            // 2. テンポラリキャンバスにマスクをコピー
+            tempCtx.globalCompositeOperation = 'copy';
+            tempCtx.drawImage(maskCanvas, 0, 0);
+
+            // 3. マスクの内側にだけぼかし画像を適用（source-in）
+            tempCtx.globalCompositeOperation = 'source-in';
+            tempCtx.drawImage(blurredCanvas, 0, 0);
+
+            // 4. 合成されたぼかし部分をメインキャンバスに上書き描画
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.drawImage(tempCanvas, 0, 0);
+
+            // 5. その上にスタンプキャンバスを合成
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.drawImage(stampCanvas, 0, 0);
+        }
+
+        // 状態保存（Undo用）
+        function saveState() {
+            // マスクとスタンプ両方の状態を保存
+            if (AppState.undoStack.length >= 10) {
+                AppState.undoStack.shift(); // 最大10手まで
+            }
+            AppState.undoStack.push({
+                mask: maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height),
+                stamp: stampCtx.getImageData(0, 0, stampCanvas.width, stampCanvas.height)
+            });
+            updateUndoButton();
+        }
+
+        // 元に戻す
+        function undo() {
+            if (AppState.undoStack.length > 1) { // 初期状態は残す
+                AppState.undoStack.pop(); // 現在の状態を捨てる
+                const previousState = AppState.undoStack[AppState.undoStack.length - 1];
+                maskCtx.putImageData(previousState.mask, 0, 0);
+                stampCtx.putImageData(previousState.stamp, 0, 0);
+                renderCanvas();
+                updateUndoButton();
+            } else if (AppState.undoStack.length === 1) {
+                clearMask(); // スタックが空になる場合は全クリア
+            }
+        }
+
+        // 全クリア
+        function clearMask() {
+            maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+            stampCtx.clearRect(0, 0, stampCanvas.width, stampCanvas.height);
+            renderCanvas();
+            if(AppState.undoStack.length > 0){
+                saveState(); // クリアした状態も履歴に積む
+            }
+        }
+
+        // Undoボタンの有効/無効切り替え
+        function updateUndoButton() {
+            UI.btnUndo.disabled = AppState.undoStack.length <= 1;
+        }
+
+        // アプリのリセット（別の画像へ）
+        async function resetApp() {
+            const confirmed = await CustomModal.show('確認', '編集中の画像は保存されません。別の画像を選択しますか？', true);
+            if(confirmed) {
+                AppState.originalImage = null;
+                UI.fileInput.value = '';
+                
+                UI.editorScreen.classList.add('hidden');
+                UI.editorTopActions.classList.add('hidden');
+                UI.uploadScreen.classList.remove('hidden');
+            }
+        }
+
+        // 画像の保存
+        function downloadImage() {
+            if (!AppState.originalImage) return;
+            
+            // 保存用の一時リンクを作成してクリック
+            const link = document.createElement('a');
+            const timestamp = new Date().getTime();
+            link.download = `protected_image_${timestamp}.png`;
+            // 画質を維持して出力
+            link.href = UI.canvas.toDataURL('image/png');
+            link.click();
+        }
+
+        // --- 自動顔認識処理 ---
+        const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
+        let isModelLoaded = false;
+
+        async function autoDetectFaces() {
+            if (!AppState.originalImage) return;
+
+            // UIをローディング状態に
+            UI.btnAutoDetect.disabled = true;
+            UI.detectLoading.classList.remove('hidden');
+
+            try {
+                // 多人数や小さな顔も認識できるよう、高精度モデル (SSD Mobilenet V1) をロード
+                if (!isModelLoaded) {
+                    await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
+                    isModelLoaded = true;
+                }
+
+                // 認識用に一時キャンバスを作成（座標ズレを防ぐため、リサイズ後のキャンバスサイズに正確に合わせる）
+                const detectCanvas = document.createElement('canvas');
+                detectCanvas.width = UI.canvas.width;
+                detectCanvas.height = UI.canvas.height;
+                const detectCtx = detectCanvas.getContext('2d');
+                detectCtx.drawImage(AppState.originalImage, 0, 0, UI.canvas.width, UI.canvas.height);
+
+                // 高精度モデルで顔を検出（閾値を0.4に設定して誤検出を防ぎつつ顔を拾う）
+                const options = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4 });
+                const detections = await faceapi.detectAllFaces(detectCanvas, options);
+
+                if (detections.length === 0) {
+                    await CustomModal.show('結果', '顔が検出されませんでした。手動でなぞって処理してください。');
+                } else {
+                    // ツールに応じて処理を分岐
+                    if (AppState.tool === 'stamp') {
+                        // 検出された顔の中心にスタンプを描画
+                        detections.forEach(detection => {
+                            const box = detection.box;
+                            const centerX = box.x + box.width / 2;
+                            const centerY = box.y + box.height / 2;
+                            // 顔のサイズに合わせてスタンプの大きさを決める
+                            const size = Math.max(box.width, box.height) * 1.3;
+                            
+                            stampCtx.font = `${size}px sans-serif`;
+                            stampCtx.textAlign = 'center';
+                            stampCtx.textBaseline = 'middle';
+                            stampCtx.fillText(AppState.stampType, centerX, centerY);
+                        });
+                    } else {
+                        // ぼかし・モザイク用：検出されたすべての顔に楕円形のマスクを描画
+                        maskCtx.fillStyle = 'white';
+                        detections.forEach(detection => {
+                            const box = detection.box;
+                            const centerX = box.x + box.width / 2;
+                            const centerY = box.y + box.height / 2;
+                            const radiusX = box.width * 0.6;
+                            const radiusY = box.height * 0.7;
+
+                            maskCtx.beginPath();
+                            maskCtx.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, 2 * Math.PI);
+                            maskCtx.fill();
+                        });
+                    }
+
+                    // 描画を更新して履歴に保存
+                    renderCanvas();
+                    saveState();
+                }
+            } catch (error) {
+                console.error('顔認識エラー:', error);
+                await CustomModal.show('エラー', '顔認識に失敗しました。');
+            } finally {
+                // ローディング状態を解除
+                UI.btnAutoDetect.disabled = false;
+                UI.detectLoading.classList.add('hidden');
+            }
+        }
+
+        // 初期化実行
+        init();
+    </script>
+</body>
+</html>
